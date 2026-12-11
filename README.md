@@ -5,7 +5,9 @@ Next.js 15 (App Router) · TypeScript · Tailwind · Supabase (Postgres + RLS, A
 ## Interfaces
 - **Master Admin** `/admin`: owner; "All Properties" switcher, properties, QR codes, menus, availability, breakfast, users, logs, reports, settings.
 - **Property Admin / Reception** `/admin`: same portal, automatically restricted to the assigned property.
-- **Guest menu** `/menu/<slug>` (+ `/breakfast`, `/info`). QR codes encode `/q/<code>`, which redirects to the property menu with the room number.
+- **Guest menu** `/menu/<slug>` (+ `/breakfast`, `/info`). Each property has one permanent QR code. It encodes `/q/<code>`, which redirects to the property menu.
+- **Guest ordering**: guests add items to a cart, enter room number + name (+ optional phone) and order. They track the order at `/menu/<slug>/order/<token>` and can cancel until it is accepted. Payment happens at delivery / on the room bill.
+- **Orders** `/admin/orders`: owner, property admin and reception see new orders live with a chime, then accept → preparing → delivered, or reject with a reason. Admins can pause ordering and set a WhatsApp/SMS alert number (Twilio, optional: see `.env.example`).
 
 ## Security model
 All permissions are enforced in Postgres (`supabase/migrations/0002_security.sql`) and re-checked in server actions:
@@ -16,6 +18,16 @@ All permissions are enforced in Postgres (`supabase/migrations/0002_security.sql
 - Activity logs are written only by a SECURITY DEFINER trigger; no one can edit them.
 - The public can read only active properties and published content; QR table is never public.
 - The service-role key is used server-side only for Supabase Auth admin calls, after a Super Admin check.
+
+## Ordering rules (`supabase/migrations/0007_orders.sql`)
+- Guests never write tables directly: `place_order()` checks the property is active and accepting orders, every item belongs to it, is on the menu and is not marked unavailable today, quantities are 1–20, and max 30 lines.
+- Prices and names come from the database and are snapshotted on the order, so later menu edits never change old orders.
+- `client_ref` makes ordering idempotent: a double tap or network retry returns the same order.
+- Max 5 orders per room in 10 minutes. Per-property order numbers.
+- GST % (Admin → Orders → Order settings) is added on top of menu prices and copied onto each order, so changing the rate never alters old orders.
+- Orders are paid / unpaid (`set_orders_paid()`); rejected and cancelled orders cannot be marked paid and never count in sales.
+- **Order Records** `/admin/records`: any date range (default this month), filters by room / status / payment, sales summary, room-wise unpaid totals for checkout, day-wise totals, top items, and CSV download for Excel.
+- Staff status changes go through `update_order_status()`, which allows only valid transitions and needs a reason to reject.
 
 ## Daily logic
 - Availability is stored per `(item, date)`. No row = **"Availability not updated"** (grey). Nothing carries over from yesterday.
